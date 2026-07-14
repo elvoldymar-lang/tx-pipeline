@@ -1,0 +1,70 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # AOF so queued events survive a redis restart
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tx
+      POSTGRES_PASSWORD: tx
+      POSTGRES_DB: tx
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tx"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  rates:
+    build: .
+    restart: unless-stopped
+    command: ["uvicorn", "rates.main:app", "--host", "0.0.0.0", "--port", "8001"]
+    ports:
+      - "8001:8001"
+
+  api:
+    build: .
+    restart: unless-stopped
+    environment: &env
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://tx:tx@postgres:5432/tx
+      RATES_URL: http://rates:8001
+    ports:
+      - "8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  worker:
+    build: .
+    restart: unless-stopped
+    command: ["python", "-m", "app.worker"]
+    environment: *env
+    ports:
+      - "9100:9100" # prometheus metrics
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      rates:
+        condition: service_started
+
+volumes:
+  redis-data:
+  pg-data:
